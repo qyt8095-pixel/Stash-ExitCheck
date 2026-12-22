@@ -1,0 +1,57 @@
+name: 节点出口批量检测
+desc: Stash 5.0+ · Safari 打开 http://exitcheck.test/ · IPPure
+http:
+  force-http-engine:
+    - exitcheck.test
+  script:
+    - name: yt-exit-check-v1
+      match: '^http://exitcheck\.test(:80)?/'
+      type: request
+      timeout: 14
+script-providers:
+  yt-exit-check-v1:
+    payload: |
+      (function(){
+      const page="<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>节点出口检测</title>\n<style>\n*{box-sizing:border-box}body{margin:auto;max-width:740px;padding:24px 16px 60px;background:#f2f5f8;color:#132d40;font:15px system-ui}small,p{color:#536a7f;font-size:13px;line-height:1.6}h1{font-size:26px;margin:6px 0}header{color:#007664;font:bold 12px system-ui;letter-spacing:2px}button,input,select{font:inherit;border:1px solid #cbd7de;border-radius:10px;background:white;color:inherit;padding:11px}button{font-weight:600}button:disabled{opacity:.45}#go{background:#006b60;color:white;border:none;flex:1}nav{display:flex;gap:8px;margin:12px 0;flex-wrap:wrap}input{width:100px;flex:1;font-size:16px}progress{width:100%;accent-color:#008875}article{background:white;border-radius:14px;padding:15px;margin:9px 0;overflow-wrap:anywhere}strong{float:right;color:#006a5b;margin-left:9px}b{display:block;margin-bottom:6px}aside{font-size:13px;margin:7px 0;color:#3e586d}em{font-style:normal;color:#9e4b19}#info{font-size:14px}section{position:sticky;top:0;background:#f2f5f8;padding:3px 0}\n</style>\n<header>STASH　/　IPPURE</header><h1>节点出口检测</h1>\n<p>每个节点向 IPPure 查询一次。分数越低，记录的风险越低。结果仅在本页保留，检测时请保持前台。</p>\n<section><nav><button id=go>检测全部</button><button id=stop disabled>停止</button><button id=retry disabled>重试失败</button></nav>\n<div id=info>点击检测全部，读取当前节点并开始检测。</div><progress id=bar value=0 max=1></progress>\n<nav><input id=q placeholder=\"节点、IP、运营商\"><select id=filter><option>全部</option><option>住宅</option><option>机房</option><option>同出口</option><option>失败</option><option>未知</option></select><button id=order>风险 ↑</button></nav></section>\n<div id=out></div>\n<script>\nconst el=id=>document.getElementById(id),go=el('go'),stopBtn=el('stop'),retry=el('retry'),info=el('info'),bar=el('bar')\nlet rows=[],dir=1,halt=false,scheduled=false\nfunction add(root,tag,value){const t=document.createElement(tag);t.textContent=value;root.append(t);return t}\nfunction render(){\n scheduled=false\n const count=new Map(),out=el('out'),q=el('q').value.trim().toLowerCase(),f=el('filter').value\n for(const r of rows)if(r.ip)count.set(r.ip,(count.get(r.ip)||0)+1)\n const list=rows.filter(r=>(f==='全部'||r.kind===f||(f==='同出口'&&count.get(r.ip)>1)||(f==='失败'&&r.error))&&[r.name,r.ip,r.org,r.loc,r.asn].join(' ').toLowerCase().includes(q))\n list.sort((a,b)=>a.score==null?b.score==null?0:1:b.score==null?-1:dir*(a.score-b.score))\n out.replaceChildren()\n if(rows.length&&!list.length)add(out,'p','没有匹配的结果')\n for(const r of list){\n const box=add(out,'article','')\n const tag=add(box,'strong',r.error?'失败':r.score==null?'未评分':'风险 '+r.score)\n if(r.error||r.score>=50)tag.style.color='#aa481d'\n add(box,'b',r.name)\n if(r.error){add(box,'em',r.error);continue}\n add(box,'div',r.kind+' · '+r.ip)\n add(box,'aside',[r.loc,r.asn,r.org].filter(Boolean).join(' · '))\n if(count.get(r.ip)>1)add(box,'em','同一出口共 '+count.get(r.ip)+' 个节点')\n }}\nfunction draw(){if(!scheduled){scheduled=true;setTimeout(render,150)}}\nasync function api(path){\n const c=new AbortController(),timer=setTimeout(()=>c.abort(),16000)\n try{const res=await fetch('/'+path,{headers:{'X-Exit-Check':'1'},cache:'no-store',signal:c.signal})\n const data=await res.json();if(data.error)throw Error(data.error);return data\n }finally{clearTimeout(timer)}}\nasync function run(again){\n halt=false;go.disabled=retry.disabled=true;stopBtn.disabled=false\n info.textContent='正在读取节点…'\n try{\n const {names,id,partial}=await api('list')\n const failed=new Set(rows.filter(r=>r.error).map(r=>r.name))\n const todo=names.map((name,i)=>({name,i})).filter(x=>!again||failed.has(x.name))\n if(!todo.length)throw Error('没有可检测的节点，请检查订阅或重新检测全部')\n rows=again?rows.filter(r=>!r.error):[];render()\n let index=0,done=0\n bar.max=todo.length;bar.value=0\n function status(msg){info.textContent=msg+' '+done+'/'+todo.length+' · 独立 IP '+new Set(rows.map(r=>r.ip).filter(Boolean)).size+' · 失败 '+rows.filter(r=>r.error).length+(partial?' · 代理集读取不完整':'')}\n status('检测中')\n async function worker(){\n while(!halt&&index<todo.length){\n const {name,i}=todo[index++]\n try{rows.push({...await api('test/'+id+'/'+i),name})}\n catch(e){rows.push({name,error:e.name==='AbortError'?'超时':e.message})}\n bar.value=++done;status(halt?'正在停止':'检测中');draw()\n if(index<todo.length)await new Promise(r=>setTimeout(r,450))\n }}\n await Promise.all([worker(),worker()]);status(halt?'已停止':'已完成');render()\n }catch(e){info.textContent=e.message+'。请检查 Stash 版本、覆写和连接。'}\n finally{go.disabled=false;stopBtn.disabled=true;retry.disabled=!rows.some(r=>r.error)}\n}\ngo.onclick=()=>run(false);retry.onclick=()=>run(true);stopBtn.onclick=()=>{halt=true}\nel('filter').onchange=el('q').oninput=render\nel('order').onclick=()=>{dir*=-1;el('order').textContent=dir===1?'风险 ↑':'风险 ↓';render()}\n</script></html>\n"
+      function send(data){
+       const html=typeof data==='string'
+       $done({response:{status:200,headers:{'Content-Type':(html?'text/html':'application/json')+'; charset=utf-8','Cache-Control':'no-store','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"},body:html?data:JSON.stringify(data)}})
+      }
+      const path=$request.url.replace(/^http:\/\/exitcheck\.test(:80)?/i,'').split('?')[0]
+      if(path==='/'||!path)return send(page)
+      const h=$request.headers||{}
+      if(!Object.keys(h).some(k=>k.toLowerCase()==='x-exit-check'&&h[k]==='1'))return send({error:'请从检测页访问'})
+      const key='YT.ExitCheck.v1'
+      async function list(){
+       if(typeof $httpAPI!=='function')return send({error:'需要 Stash 5.0 或更高版本'})
+       const names=new Set()
+       function collect(map){
+       for(const [k,v] of Object.entries(map||{})){
+       const name=typeof v==='string'?v:v&&(v.name||(!Array.isArray(map)&&k))
+       if(!name||typeof name!=='string'||v.all||v.now!=null||/^(DIRECT|REJECT.*|PASS|COMPATIBLE|GLOBAL)$/i.test(name)||/^(direct|reject.*|pass|compatible|selector|select|url[-_]?test|fallback|load[-_]?balance|relay|group|global)$/i.test(v.type||''))continue
+       names.add(name)
+       }}
+       const data=await $httpAPI('GET','/proxies')
+       collect(data.proxies||data)
+       let partial=false
+       try{const p=await $httpAPI('GET','/providers/proxies');for(const x of Object.values(p.providers||p))if(x&&x.proxies)collect(x.proxies)}catch(e){partial=true}
+       const id=Date.now().toString(36),arr=Array.from(names)
+       if(!$persistentStore.write(JSON.stringify({id,names:arr}),key))return send({error:'无法缓存节点列表'})
+       send({id,names:arr,partial})
+      }
+      if(path==='/list')return list().catch(()=>send({error:'无法读取 Stash 代理列表'}))
+      const m=path.match(/^\/test\/([a-z0-9]+)\/(\d+)$/)
+      const cache=JSON.parse($persistentStore.read(key)||'{}')
+      if(!m||cache.id!==m[1]||!cache.names[m[2]])return send({error:'清单已更新，请重新检测'})
+      const name=cache.names[m[2]]
+      $httpClient.get({url:'https://my.ippure.com/v1/info',headers:{'X-Stash-Selected-Proxy':encodeURIComponent(name),'Cache-Control':'no-cache'},timeout:9,'auto-cookie':false,'auto-redirect':false},(err,res,body)=>{
+       if(err||!res)return send({error:'连接失败或超时'})
+       const status=res.status||res.statusCode
+       if(status!==200)return send({error:status===429?'查询限流，稍后重试':'HTTP '+status})
+       try{
+       const d=JSON.parse(body)
+       if(typeof d.ip!=='string'||!d.ip.trim())throw Error()
+       send({ip:d.ip.trim(),kind:d.isResidential===true?'住宅':d.isResidential===false?'机房':'未知',score:Number.isFinite(d.fraudScore)&&d.fraudScore>=0&&d.fraudScore<=100?d.fraudScore:null,org:d.asOrganization||'',asn:d.asn?'AS'+d.asn:'',loc:[d.countryCode||d.country,d.city].filter(Boolean).join(' ')})
+       }catch(e){send({error:'检测服务返回异常'})}
+      })
+      })()
