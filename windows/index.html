@@ -1,0 +1,67 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ExitCheck · 节点出口检测</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f8;color:#162d41;font:14px "Microsoft YaHei",system-ui}main{max-width:1550px;margin:auto;padding:3vw}
+header,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:27px;margin:8px 0}small{color:#00786c;font-weight:700;letter-spacing:2px}
+p,summary{color:#506779;line-height:1.7}button,select,input{border:1px solid #c4d2db;border-radius:8px;padding:10px 14px;background:white;font:inherit;color:inherit}
+button,summary{cursor:pointer}button:hover{border-color:#078778}button:disabled{opacity:.45;cursor:default}#run{color:white;background:#007467;border-color:#007467;font-weight:bold}
+section{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin:20px 0}
+article{background:white;border:1px solid #dfe7ec;padding:16px;border-radius:12px;color:#506779}b{display:block;font:600 29px system-ui;color:#143b52;margin-top:4px}
+progress{width:100%;height:7px;accent-color:#007467}#wrap{overflow:auto;max-height:58vh;border-radius:12px;border:1px solid #dce4ea;background:white;margin-top:14px}
+table{border-collapse:collapse;width:100%;text-align:left;font-size:13px}th,td{padding:13px 12px;border-bottom:1px solid #e7edf1;max-width:260px;overflow-wrap:anywhere}
+th{background:#e5edf2;position:sticky;top:0;white-space:nowrap}td:first-child{min-width:155px;font-weight:600}td:nth-child(3){min-width:124px;font-family:Consolas,monospace}
+td:nth-child(2){font-weight:bold;color:#007467}tr:hover{background:#f2fbf9}.warn{color:#ae4713!important}#hint{padding:36px;text-align:center}#q{flex:1;min-width:200px}details{margin-top:18px}
+</style>
+<main><header><div><small>EXITCHECK　/　WINDOWS 1.0</small><h1>节点出口检测</h1></div><nav><label><input type=checkbox id=dual> 加查 ipapi.is</label><button id=run disabled>检测全部</button><button id=stop disabled>停止</button><button id=save disabled>导出 CSV</button></nav></header>
+<p id=state>正在读取本机配置…</p><progress id=bar value=0 max=1></progress>
+<section id=stats></section>
+<nav><input id=q placeholder="搜索节点、IP、地区或运营商"><select id=kind><option>全部</option><option>住宅</option><option>机房</option><option>同出口</option><option>未评分</option><option>失败</option></select><select id=sort><option>风险从低到高</option><option>风险从高到低</option><option>耗时从短到长</option></select></nav>
+<div id=wrap><table><thead><tr id=head></tr></thead><tbody id=out></tbody></table><p id=hint>点击「检测全部」开始。检测期间请保持程序窗口开启。</p></div>
+<p>风险分越低，IPPure 记录的风险越低。耗时包含建立连接和查询接口的时间。重复数仅统计本次检测。导出范围为当前筛选结果。</p>
+<details id=help><summary>配置识别与隐私说明</summary><p>先运行 Clash Verge Rev 并切换到目标订阅，再启动本程序。未找到配置时可把运行配置 clash-verge.yaml 拖到 EXE 图标上。若缺少内核，可同时拖入官方安装目录的 verge-mihomo.exe。只使用你信任的内核和配置。<br>仅检测当前配置中的独立节点和可读取的本地代理集。链式节点跳过，代理集的过滤和重命名规则不应用。开启 TUN 时，若发现出口异常重复，可暂停检测并核对路由。<br>每个节点访问 IPPure，勾选加查时还会访问 ipapi.is。服务可见对应出口 IP。若两个服务看到不同 IP，单独提示。结果保留在本页，导出文件含节点名及 IP，请妥善保管。使用完毕请关闭程序窗口。</p></details>
+</main>
+<script>
+const $=id=>document.getElementById(id),key=location.hash.slice(1),cols=['节点','风险','出口 IP','类型','归属','地区','ASN / 运营商','耗时 ms','同出口数','复核 / 状态']
+let rows=[],view=[],total=0,ctrl,tick,miss=''
+function add(p,t,s){let e=document.createElement(t);e.textContent=s;p.append(e);return e}
+cols.forEach(s=>add($('head'),'th',s))
+function draw(){
+ let counts=new Map;for(let r of rows)if(r.IP)counts.set(r.IP,(counts.get(r.IP)||0)+1)
+ $('stats').replaceChildren()
+ for(let [k,v] of Object.entries({'配置节点':total,'已处理':rows.length,'不同出口':counts.size,'住宅':rows.filter(r=>r.Kind==='住宅').length,'机房':rows.filter(r=>r.Kind==='机房').length,'失败或跳过':rows.filter(r=>r.Error).length}))add(add($('stats'),'article',k),'b',v)
+ $('bar').max=total||1;$('bar').value=rows.length
+ let f=$('kind').value,q=$('q').value.trim().toLowerCase(),s=$('sort').selectedIndex
+ view=rows.filter(r=>(f==='全部'||f===r.Kind||(f==='同出口'&&counts.get(r.IP)>1)||(f==='失败'&&r.Error)||(f==='未评分'&&!r.Error&&r.Score==null))&&[r.Name,r.IP,r.Location,r.ISP].join(' ').toLowerCase().includes(q))
+ .sort((a,b)=>s===2?(a.Ms||Infinity)-(b.Ms||Infinity):a.Score==null?b.Score==null?0:1:b.Score==null?-1:(a.Score-b.Score)*(s?-1:1))
+ .map(r=>[r.Name,r.Score??'—',r.IP,r.Kind,r.Origin,r.Location,r.ISP,r.Ms||'—',counts.get(r.IP)||'—',r.Error||r.Extra||'—'])
+ $('out').replaceChildren();for(let row of view){let tr=add($('out'),'tr','');row.forEach((v,i)=>{let td=add(tr,'td',v|| (v===0?'0':'—'));if(i===1&&v>=50||i===8&&v>1||i===9&&v!=='—')td.className='warn'})}
+ $('save').disabled=!view.length;$('hint').hidden=!!view.length
+ if(rows.length)$('hint').textContent='当前筛选下暂无结果'
+}
+async function start(scan){
+ ctrl=new AbortController();$('run').disabled=true;$('stop').disabled=!scan;$('dual').disabled=true;rows=[];draw()
+ const status=t=>$('state').textContent=t+miss
+ let ready=false
+ try{
+ const res=await fetch((scan?'/run':'/check')+'?dual='+Number($('dual').checked),{method:'POST',headers:{'X-Session':key},signal:ctrl.signal})
+ if(!res.ok)throw Error(res.status===409?'已有检测任务正在运行':'请通过 EXE 重新打开本页')
+ let reader=res.body.pipeThrough(new TextDecoderStream()).getReader(),buf=''
+ for(;;){let {value,done}=await reader.read();if(done)break;buf+=value;let lines=buf.split('\n');buf=lines.pop()
+ for(let l of lines){let r=JSON.parse(l);if('Total' in r){
+ total=r.Total;miss=r.Miss?' · 有 '+r.Miss+' 份配置或代理集读取失败':''
+ if(!r.Core||!r.Config||!total){$('help').open=true;throw Error([!r.Core?'未找到 Mihomo 内核':'',!r.Config?'未找到运行配置':!total?'没有读到节点，请核对当前配置和代理集缓存':''].filter(Boolean).join(' · '))}
+ ready=true;draw()
+ }else rows.push(r)}
+ status(scan?'检测中 '+rows.length+' / '+total:'已识别 Clash Verge 配置 · 共 '+total+' 个节点')
+ if(!tick)tick=setTimeout(()=>{tick=null;draw()},250)
+ }
+ if(scan)status((rows.length===total?'检测完成':'检测中断')+' · '+rows.length+' / '+total)
+ }catch(e){status(e.name==='AbortError'?'已停止':e.message)}
+ finally{draw();$('run').disabled=!ready;$('stop').disabled=true;$('dual').disabled=false}
+}
+$('run').onclick=()=>start(true);$('stop').onclick=()=>ctrl.abort()
+$('kind').onchange=$('sort').onchange=$('q').oninput=draw
+$('save').onclick=()=>{draw();let csv=[cols,...view].map(row=>row.map(x=>{let v=String(x??'');return '"'+(/^[\s]*[=+@-]/.test(v)?"'":'')+v.replaceAll('"','""')+'"'}).join(',')).join('\r\n')
+let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}));a.download='ExitCheck-'+Date.now()+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)}
+start(false)
+</script></html>
