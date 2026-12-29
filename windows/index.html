@@ -12,12 +12,12 @@ table{border-collapse:collapse;width:100%;text-align:left;font-size:13px}th,td{p
 th{background:#e5edf2;position:sticky;top:0;white-space:nowrap}td:first-child{min-width:155px;font-weight:600}td:nth-child(3){min-width:124px;font-family:Consolas,monospace}
 td:nth-child(2){font-weight:bold;color:#007467}tr:hover{background:#f2fbf9}.warn{color:#ae4713!important}#hint{padding:36px;text-align:center}#q{flex:1;min-width:200px}details{margin-top:18px}
 </style>
-<main><header><div><small>EXITCHECK　/　WINDOWS 1.2</small><h1>节点出口检测</h1></div><nav><label><input type=checkbox id=dual> 备用查 IP / 地区（ipapi.is）</label><button id=run disabled>检测全部</button><button id=stop disabled>停止</button><button id=save disabled>导出 CSV</button></nav></header>
+<main><header><div><small>EXITCHECK　/　WINDOWS 1.3</small><h1>节点出口检测</h1></div><nav><label><input type=checkbox id=dual> 备用查 IP / 地区（ipapi.is）</label><button id=run disabled>检测全部</button><button id=stop disabled>停止</button><button id=save disabled>导出 CSV</button></nav></header>
 <nav style="margin-top:18px"><select style="max-width:310px" id=pick><option value="">选择单个节点</option></select><button id=single disabled>单独检测</button><button id=retrybad disabled>复测失败及未评分</button>
 <label>单次超时 <select id=timeout><option>15</option><option>10</option><option>30</option><option>60</option></select> 秒</label>
 <label>重试 <select id=retry><option>1</option><option>0</option><option>2</option><option>3</option></select> 次</label>
-<label><input type=checkbox checked id=health> 失败时测 gstatic 连通性</label><label><input type=checkbox id=notice> 包含疑似公告</label></nav>
-<div style="margin-top:14px"><button id=current>对照当前 Clash</button> <span id=compare>使用正在运行的 Clash 分流，先在客户端选好节点。不同域名可能走不同出口。</span></div>
+<label><input type=checkbox checked id=health> 失败时测 gstatic 连通性</label><label><input type=checkbox checked id=inherit> 沿用 Clash DNS / Hosts</label><label><input type=checkbox id=notice> 包含疑似公告</label></nav>
+<div style="margin-top:14px"><button id=current>对照当前 Clash</button> <span id=compare>先在 Clash 选好节点。对照时只读本机连接列表，按 IPPure 域名和本次端口匹配代理链。</span></div>
 <p id=state>正在读取本机配置…</p><progress id=bar value=0 max=1></progress>
 <section id=stats></section>
 <nav><input id=q placeholder="搜索节点、IP、地区或运营商"><select id=kind><option>全部</option><option>住宅</option><option>机房</option><option>同出口</option><option>未评分</option><option>失败</option></select><select id=sort><option>风险从低到高</option><option>风险从高到低</option><option>耗时从短到长</option></select></nav>
@@ -26,7 +26,8 @@ td:nth-child(2){font-weight:bold;color:#007467}tr:hover{background:#f2fbf9}.warn
 <details id=help><summary>配置识别与隐私说明</summary><p>先运行 Clash Verge Rev 并切换到目标订阅，再启动本程序。未找到配置时可把运行配置 clash-verge.yaml 拖到 EXE 图标上。若缺少内核，可同时拖入官方安装目录的 verge-mihomo.exe。只使用你信任的内核和配置。<br>仅检测当前配置中的独立节点和可读取的本地代理集。链式节点跳过，代理集的过滤和重命名规则不应用。开启 TUN 时，若发现出口异常重复，可暂停检测并核对路由。<br>每个节点访问 IPPure，勾选加查时还会访问 ipapi.is。服务可见对应出口 IP。若两个服务看到不同 IP，单独提示。结果保留在本页，导出文件含节点名及 IP，请妥善保管。使用完毕请关闭程序窗口。</p></details>
 </main>
 <script>
-const $=id=>document.getElementById(id),key=location.hash.slice(1),cols=['节点','风险','出口 IP','类型','归属','地区','ASN / 运营商','耗时 ms','同出口数','复核 / 状态']
+const $=id=>document.getElementById(id),key=location.hash.slice(1)||(typeof sessionStorage!=='undefined'?sessionStorage.getItem('exitkey'):''),cols=['节点','风险','出口 IP','类型','归属','地区','ASN / 运营商','耗时 ms','同出口数','复核 / 状态']
+if(typeof history!=='undefined'&&key){try{sessionStorage.setItem('exitkey',key);history.replaceState(null,'','/')}catch{}}
 let busy=false,ready=false,processed=0,count=0;let rows=[],view=[],total=0,ctrl,tick,miss=''
 function add(p,t,s){let e=document.createElement(t);e.textContent=s;p.append(e);return e}
 cols.forEach(s=>add($('head'),'th',s))
@@ -44,7 +45,7 @@ function draw(){
  if(rows.length)$('hint').textContent='当前筛选下暂无结果'
 }
 function controls(){
- for(const k of ['current','run','single','retrybad','pick','health','dual','retry','timeout','notice'])$(k).disabled=busy
+ for(const k of ['current','run','single','retrybad','pick','health','inherit','dual','retry','timeout','notice'])$(k).disabled=busy
  $('run').disabled=busy||!ready
  $('single').disabled=busy||!ready||!$('pick').value
  $('retrybad').disabled=busy||!ready||!rows.some(r=>r.Retry)
@@ -58,7 +59,7 @@ async function start(scan,ids=[]){
  const status=t=>$('state').textContent=t+miss
 
  try{
- const res=await fetch((scan?'/run':'/check')+'?dual='+Number($('dual').checked)+'&health='+Number($('health').checked)+'&notice='+Number($('notice').checked)+'&timeout='+Number($('timeout').value)+'&retry='+Number($('retry').value),{method:'POST',body:JSON.stringify(ids),headers:{'X-Session':key},signal:ctrl.signal})
+ const res=await fetch((scan?'/run':'/check')+'?dual='+Number($('dual').checked)+'&health='+Number($('health').checked)+'&inherit='+Number($('inherit').checked)+'&notice='+Number($('notice').checked)+'&timeout='+Number($('timeout').value)+'&retry='+Number($('retry').value),{method:'POST',body:JSON.stringify(ids),headers:{'X-Session':key},signal:ctrl.signal})
  if(!res.ok)throw Error(res.status===409?'已有检测任务正在运行':'请通过 EXE 重新打开本页')
  let reader=res.body.pipeThrough(new TextDecoderStream()).getReader(),buf=''
  for(;;){let {value,done}=await reader.read();if(done)break;buf+=value;let lines=buf.split('\n');buf=lines.pop()
@@ -86,10 +87,10 @@ $('current').onclick=async()=>{
  const res=await fetch('/current?timeout='+Number($('timeout').value)+'&dual='+Number($('dual').checked)+'&health='+Number($('health').checked),{method:'POST',headers:{'X-Session':key}})
  if(!res.ok)throw Error('请等待检测结束后重试')
  const r=await res.json()
- $('compare').textContent=['当前分流',r.IP,r.Location,r.ISP,r.Kind,r.Score!=null?'风险 '+r.Score:'未评分',r.Error||r.Extra].filter(Boolean).join(' · ')
+ $('compare').textContent=[r.Chain?'IPPure 代理链（出口在左） '+r.Chain:'未核实 IPPure 代理链',r.IP,r.Location,r.ISP,r.Kind,r.Score!=null?'风险 '+r.Score:'未评分',r.Error||r.Extra].filter(Boolean).join(' · ')
  }catch(e){$('compare').textContent=e.message}finally{busy=false;controls()}
 }
-$('pick').onchange=controls
+$('pick').onchange=()=>{controls();$('compare').textContent='节点选择已更改，请在 Clash 确认后重新对照。'}
 $('notice').onchange=()=>start(false)
 $('single').onclick=()=>start(true,[$('pick').value])
 $('retrybad').onclick=()=>start(true,rows.filter(r=>r.Retry).map(r=>r.ID))

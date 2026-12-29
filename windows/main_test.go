@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -118,4 +119,69 @@ func TestAnonymousResponse(t *testing.T) {
 	if r.Score != nil || r.Kind != "未知" || r.Location != "France Paris" || r.ISP != "AS123 Test" || !strings.Contains(r.Extra, "未提供检测标签") {
 		t.Fatal(r)
 	}
+}
+
+func TestExactChain(t *testing.T) {
+	data := `{"connections":[{"metadata":{"sourceIP":"127.0.0.1","sourcePort":"2345","host":"my.ippure.com"},"chains":["other"]},{"metadata":{"sourceIP":"127.0.0.1","sourcePort":3456,"host":"my.ippure.com"},"chains":["MIO","select"]}]}`
+	if findChain(strings.NewReader(data), "3456") != "MIO ← select" || findChain(strings.NewReader(data), "12") != "" {
+		t.Fatal("source port mismatch")
+	}
+	m := M{}
+	networkProfile{DNS: M{"enable": true, "listen": "0.0.0.0:53", "nameserver": []string{"system"}, "proxy-server-nameserver": []string{"system"}}}.apply(m)
+	if m["dns"].(M)["listen"] != nil || m["dns"].(M)["proxy-server-nameserver"] == nil {
+		t.Fatal("resolver options")
+	}
+}
+
+func TestLiveChain(t *testing.T) {
+	bin := os.Getenv("TEST_CORE")
+	if bin == "" {
+		t.Skip()
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, _, _ := w.(http.Hijacker).Hijack()
+		defer c.Close()
+		fmt.Fprint(c, "HTTP/1.1 200 OK\r\n\r\n")
+		c.SetDeadline(time.Now().Add(4 * time.Second))
+		io.Copy(io.Discard, c)
+	}))
+	defer srv.Close()
+	ctl, addr := port(), port()
+	_, n, _ := net.SplitHostPort(addr)
+	config := fmt.Sprintf("mixed-port: %s\nexternal-controller: %s\nproxies:\n - {type: http, name: MIO, server: 127.0.0.1, port: %d}\nrules: [\"MATCH,MIO\"]\n", n, ctl, srv.Listener.Addr().(*net.TCPAddr).Port)
+	cmd := exec.Command(bin, "-d", t.TempDir(), "-f", "-")
+	cmd.Stdin = strings.NewReader(config)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	var c net.Conn
+	for i := 0; i < 50; i++ {
+		c, _ = net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if c != nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if c == nil {
+		t.Fatal("no listener")
+	}
+	defer c.Close()
+	fmt.Fprint(c, "CONNECT my.ippure.com:443 HTTP/1.1\r\nHost: my.ippure.com:443\r\n\r\n")
+	c.SetDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 256)
+	if _, e := c.Read(buf); e != nil {
+		t.Fatal(e)
+	}
+	fmt.Fprint(c, "mock")
+	_, src, _ := net.SplitHostPort(c.LocalAddr().String())
+	for i := 0; i < 10; i++ {
+		time.Sleep(50 * time.Millisecond)
+		if queryChain(context.Background(), src, func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return net.DialTimeout("tcp", ctl, time.Second)
+		}) == "MIO" {
+			return
+		}
+	}
+	t.Fatal("no matching route")
 }

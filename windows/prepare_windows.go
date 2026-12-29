@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"github.com/Microsoft/go-winio"
+	"net"
 	"os/exec"
 	"syscall"
 	"unsafe"
@@ -28,4 +31,8 @@ func attach(c *exec.Cmd) func() {
 		k.NewProc("AssignProcessToJobObject").Call(job, uintptr(h))
 	}
 	return closeJob
+}
+
+func pipeDial(ctx context.Context, _, _ string) (net.Conn, error) {
+	return winio.DialPipeContext(ctx, `\\.\pipe\verge-mihomo`)
 }

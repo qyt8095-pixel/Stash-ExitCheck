@@ -111,6 +111,7 @@ func port() string {
 }
 
 type Row struct {
+	Chain                                               string
 	ID                                                  string
 	Retry                                               bool
 	Name, IP, Kind, Origin, Location, ISP, Extra, Error string
@@ -130,7 +131,7 @@ type Info struct {
 
 func get(ctx context.Context, c *http.Client, link string) (d Info, msg string) {
 	req, _ := http.NewRequestWithContext(ctx, "GET", link, nil)
-	resp, e := c.Do(req)
+	resp, e := c.Do(traceRequest(ctx, req))
 	if e != nil {
 		return d, shortError(e)
 	}
@@ -381,7 +382,11 @@ func startCore(ctx context.Context, bin string, nodes []M, logs ...*diagnosticLo
 	if err != nil {
 		return nil, nil, false
 	}
-	data, _ := json.Marshal(M{"listeners": ls, "proxies": nodes, "rules": []string{"MATCH,REJECT"}, "log-level": "warning", "ipv6": true, "tcp-concurrent": true})
+	settings := M{"listeners": ls, "proxies": nodes, "rules": []string{"MATCH,REJECT"}, "log-level": "warning", "ipv6": true, "tcp-concurrent": true}
+	if p, ok := ctx.Value(profileKey{}).(networkProfile); ok {
+		p.apply(settings)
+	}
+	data, _ := json.Marshal(settings)
 	cmd := exec.CommandContext(ctx, bin, "-d", dir, "-f", "-")
 	cmd.Stdin = bytes.NewReader(data)
 	prepare(cmd)
@@ -506,7 +511,10 @@ func main() {
 				return
 			}
 			opt.retries = 0
-			row := probe(r.Context(), fmt.Sprintf("127.0.0.1:%d", port), "Clash 当前分流", opt)
+			var chain string
+			ctx := context.WithValue(r.Context(), routeKey{}, &chain)
+			row := probe(ctx, fmt.Sprintf("127.0.0.1:%d", port), "Clash 当前分流", opt)
+			row.Chain = chain
 			json.NewEncoder(w).Encode(row)
 			return
 		}
@@ -568,8 +576,12 @@ func main() {
 			delete(v, "_id")
 			delete(v, "_display")
 		}
+		ctx := r.Context()
+		if q.Get("inherit") == "1" {
+			ctx = context.WithValue(ctx, profileKey{}, profile(path))
+		}
 		for i := 0; i < len(nodes) && r.Context().Err() == nil; i += 24 {
-			scan(r.Context(), bin, nodes[i:min(i+24, len(nodes))], opt, func(s Row) { s.ID = identity[s.Name]; s.Name = names[s.Name]; emit(s) })
+			scan(ctx, bin, nodes[i:min(i+24, len(nodes))], opt, func(s Row) { s.ID = identity[s.Name]; s.Name = names[s.Name]; emit(s) })
 		}
 	})
 	if runtime.GOOS == "windows" {
