@@ -97,3 +97,25 @@ func TestDiagnosis(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestCoreSummary(t *testing.T) {
+	var d diagnosticLog
+	fmt.Fprint(&d, "[TCP] dial exit1 127.0.0.1:3000 --> test error: secret.host:123 dial tcp: connection ref")
+	fmt.Fprint(&d, "used\n[TCP] dial exit2 local --> test error: lookup failed resolve error\n")
+	if d.reason("exit1") != "连接被拒绝" || d.reason("exit2") != "节点域名解析异常" || d.reason("exit3") != "" {
+		t.Fatal(d.kinds)
+	}
+}
+func TestAnonymousResponse(t *testing.T) {
+	client := &http.Client{Transport: fakeTransport(func(r *http.Request) (*http.Response, error) {
+		code := 403
+		if r.URL.Host == "api.ipapi.is" {
+			code = 200
+		}
+		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(`{"ip":"192.0.2.55","country":"France","city":"Paris","asn":"AS123 Test"}`))}, nil
+	})}
+	r := diagnose(context.Background(), client, "sample", options{dual: true})
+	if r.Score != nil || r.Kind != "未知" || r.Location != "France Paris" || r.ISP != "AS123 Test" || !strings.Contains(r.Extra, "未提供检测标签") {
+		t.Fatal(r)
+	}
+}

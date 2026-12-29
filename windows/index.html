@@ -12,11 +12,12 @@ table{border-collapse:collapse;width:100%;text-align:left;font-size:13px}th,td{p
 th{background:#e5edf2;position:sticky;top:0;white-space:nowrap}td:first-child{min-width:155px;font-weight:600}td:nth-child(3){min-width:124px;font-family:Consolas,monospace}
 td:nth-child(2){font-weight:bold;color:#007467}tr:hover{background:#f2fbf9}.warn{color:#ae4713!important}#hint{padding:36px;text-align:center}#q{flex:1;min-width:200px}details{margin-top:18px}
 </style>
-<main><header><div><small>EXITCHECK　/　WINDOWS 1.1</small><h1>节点出口检测</h1></div><nav><label><input type=checkbox id=dual> 备用查询及复核 ipapi.is</label><button id=run disabled>检测全部</button><button id=stop disabled>停止</button><button id=save disabled>导出 CSV</button></nav></header>
+<main><header><div><small>EXITCHECK　/　WINDOWS 1.2</small><h1>节点出口检测</h1></div><nav><label><input type=checkbox id=dual> 备用查 IP / 地区（ipapi.is）</label><button id=run disabled>检测全部</button><button id=stop disabled>停止</button><button id=save disabled>导出 CSV</button></nav></header>
 <nav style="margin-top:18px"><select style="max-width:310px" id=pick><option value="">选择单个节点</option></select><button id=single disabled>单独检测</button><button id=retrybad disabled>复测失败及未评分</button>
 <label>单次超时 <select id=timeout><option>15</option><option>10</option><option>30</option><option>60</option></select> 秒</label>
 <label>重试 <select id=retry><option>1</option><option>0</option><option>2</option><option>3</option></select> 次</label>
 <label><input type=checkbox checked id=health> 失败时测 gstatic 连通性</label><label><input type=checkbox id=notice> 包含疑似公告</label></nav>
+<div style="margin-top:14px"><button id=current>对照当前 Clash</button> <span id=compare>使用正在运行的 Clash 分流，先在客户端选好节点。不同域名可能走不同出口。</span></div>
 <p id=state>正在读取本机配置…</p><progress id=bar value=0 max=1></progress>
 <section id=stats></section>
 <nav><input id=q placeholder="搜索节点、IP、地区或运营商"><select id=kind><option>全部</option><option>住宅</option><option>机房</option><option>同出口</option><option>未评分</option><option>失败</option></select><select id=sort><option>风险从低到高</option><option>风险从高到低</option><option>耗时从短到长</option></select></nav>
@@ -43,7 +44,7 @@ function draw(){
  if(rows.length)$('hint').textContent='当前筛选下暂无结果'
 }
 function controls(){
- for(const k of ['run','single','retrybad','pick','health','dual','retry','timeout','notice'])$(k).disabled=busy
+ for(const k of ['current','run','single','retrybad','pick','health','dual','retry','timeout','notice'])$(k).disabled=busy
  $('run').disabled=busy||!ready
  $('single').disabled=busy||!ready||!$('pick').value
  $('retrybad').disabled=busy||!ready||!rows.some(r=>r.Retry)
@@ -77,6 +78,16 @@ async function start(scan,ids=[]){
  if(scan)status((processed===count?'检测完成':'检测中断')+' · '+processed+' / '+count)
  }catch(e){status(e.name==='AbortError'?'已停止':e.message)}
  finally{busy=false;draw();$('run').disabled=!ready;$('stop').disabled=true;$('dual').disabled=false;controls()}
+}
+$('current').onclick=async()=>{
+ if(busy)return
+ busy=true;controls();$('compare').textContent='正在通过本机 Clash 代理查询…'
+ try{
+ const res=await fetch('/current?timeout='+Number($('timeout').value)+'&dual='+Number($('dual').checked)+'&health='+Number($('health').checked),{method:'POST',headers:{'X-Session':key}})
+ if(!res.ok)throw Error('请等待检测结束后重试')
+ const r=await res.json()
+ $('compare').textContent=['当前分流',r.IP,r.Location,r.ISP,r.Kind,r.Score!=null?'风险 '+r.Score:'未评分',r.Error||r.Extra].filter(Boolean).join(' · ')
+ }catch(e){$('compare').textContent=e.message}finally{busy=false;controls()}
 }
 $('pick').onchange=controls
 $('notice').onchange=()=>start(false)

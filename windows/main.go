@@ -119,6 +119,7 @@ type Row struct {
 }
 type Info struct {
 	IP, Country, City, AsOrganization string
+	Company                           any
 	Asn                               any
 	FraudScore                        *int
 	IsResidential, IsBroadcast        *bool
@@ -267,11 +268,22 @@ func diagnose(ctx context.Context, c *http.Client, name string, opt options) (r 
 		} else {
 			if r.IP == "" {
 				r.IP = v.IP
+				r.Location = strings.TrimSpace(v.Country + " " + v.City)
+				if a, ok := v.Asn.(string); ok {
+					r.ISP = a
+				}
+				if a, ok := v.Company.(string); ok && r.ISP == "" {
+					r.ISP = a
+				}
 				r.Kind = tag(v.DC, "机房", "非机房")
 				r.Origin = "未知"
 				notes = append(notes, "备用 IP · 未评分")
 			}
-			notes = append(notes, "ipapi.is "+tag(v.DC, "机房", "非机房")+" / VPN "+tag(v.VPN, "是", "否")+" / 滥用 "+tag(v.Abuse, "是", "否"))
+			if v.DC == nil && v.VPN == nil && v.Abuse == nil {
+				notes = append(notes, "ipapi.is 未提供检测标签")
+			} else {
+				notes = append(notes, "ipapi.is "+tag(v.DC, "机房", "非机房")+" / VPN "+tag(v.VPN, "是", "否")+" / 滥用 "+tag(v.Abuse, "是", "否"))
+			}
 		}
 	}
 	r.Extra = strings.Join(notes, " · ")
@@ -280,7 +292,76 @@ func diagnose(ctx context.Context, c *http.Client, name string, opt options) (r 
 	}
 	return
 }
-func startCore(ctx context.Context, bin string, nodes []M) ([]string, func(), bool) {
+
+// Keep only an error category per generated node ID. Never display or save raw core logs.
+type diagnosticLog struct {
+	mu      sync.Mutex
+	pending string
+	kinds   map[string]string
+}
+
+var dialFailure = regexp.MustCompile(`\[TCP\] dial (exit[0-9]+) .*?error: (.*)`)
+
+func (d *diagnosticLog) Write(b []byte) (int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.pending += string(b)
+	for {
+		line, rest, ok := strings.Cut(d.pending, "\n")
+		if !ok {
+			if len(d.pending) > 16384 {
+				d.pending = ""
+			}
+			break
+		}
+		d.pending = rest
+		m := dialFailure.FindStringSubmatch(line)
+		if len(m) == 0 {
+			continue
+		}
+		msg := strings.ToLower(m[2])
+		kind := shortError(fmt.Errorf("%s", msg))
+		switch {
+		case strings.Contains(msg, "resolve") || strings.Contains(msg, "no ip address"):
+			kind = "节点域名解析异常"
+		case strings.Contains(msg, "authentication failed") || strings.Contains(msg, "unauthorized") || strings.Contains(msg, "invalid password"):
+			kind = "上游认证失败"
+		case strings.Contains(msg, "unreachable") || strings.Contains(msg, "no route"):
+			kind = "网络不可达"
+		case strings.Contains(msg, "actively refused"):
+			kind = "连接被拒绝"
+		case kind == "请求或响应异常":
+			kind = "出站拨号失败"
+		}
+		if d.kinds == nil {
+			d.kinds = map[string]string{}
+		}
+		d.kinds[m[1]] = kind
+	}
+	return len(b), nil
+}
+func (d *diagnosticLog) reason(name string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.kinds[name]
+}
+func currentPort(path string) int {
+	var v struct {
+		Mixed int `yaml:"mixed-port"`
+		HTTP  int `yaml:"port"`
+	}
+	b, e := os.ReadFile(path)
+	if e != nil || yaml.Unmarshal(b, &v) != nil {
+		return 0
+	}
+	for _, n := range []int{v.Mixed, v.HTTP} {
+		if n > 0 && n <= 65535 {
+			return n
+		}
+	}
+	return 0
+}
+func startCore(ctx context.Context, bin string, nodes []M, logs ...*diagnosticLog) ([]string, func(), bool) {
 	var ls []M
 	var addrs []string
 	used := map[string]bool{}
@@ -300,10 +381,14 @@ func startCore(ctx context.Context, bin string, nodes []M) ([]string, func(), bo
 	if err != nil {
 		return nil, nil, false
 	}
-	data, _ := json.Marshal(M{"listeners": ls, "proxies": nodes, "rules": []string{"MATCH,REJECT"}, "log-level": "silent", "ipv6": true, "tcp-concurrent": true})
+	data, _ := json.Marshal(M{"listeners": ls, "proxies": nodes, "rules": []string{"MATCH,REJECT"}, "log-level": "warning", "ipv6": true, "tcp-concurrent": true})
 	cmd := exec.CommandContext(ctx, bin, "-d", dir, "-f", "-")
 	cmd.Stdin = bytes.NewReader(data)
 	prepare(cmd)
+	if len(logs) > 0 {
+		cmd.Stdout = logs[0]
+		cmd.Stderr = logs[0]
+	}
 	if cmd.Start() != nil {
 		os.RemoveAll(dir)
 		return nil, nil, false
@@ -332,7 +417,8 @@ func scan(ctx context.Context, bin string, nodes []M, extra options, send func(R
 	if ctx.Err() != nil || len(nodes) == 0 {
 		return
 	}
-	addrs, stop, ok := startCore(ctx, bin, nodes)
+	logs := new(diagnosticLog)
+	addrs, stop, ok := startCore(ctx, bin, nodes, logs)
 	if !ok {
 		if len(nodes) == 1 {
 			send(Row{Name: fmt.Sprint(nodes[0]["name"]), Retry: true, Error: "内核启动失败或节点格式不兼容"})
@@ -355,7 +441,14 @@ func scan(ctx context.Context, bin string, nodes []M, extra options, send func(R
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			send(probe(ctx, addrs[i], fmt.Sprint(n["name"]), extra))
+			row := probe(ctx, addrs[i], fmt.Sprint(n["name"]), extra)
+			if reason := logs.reason(row.Name); reason != "" && row.Retry {
+				row.Extra += " · 内核记录 " + reason
+				if row.Error != "" {
+					row.Error = row.Extra
+				}
+			}
+			send(row)
 			time.Sleep(350 * time.Millisecond)
 		}()
 	}
@@ -405,6 +498,18 @@ func main() {
 			retries = 1
 		}
 		opt := options{q.Get("dual") == "1", q.Get("health") == "1", seconds, retries}
+		if r.URL.Path == "/current" {
+			port := currentPort(path)
+			w.Header().Set("Content-Type", "application/json")
+			if port == 0 {
+				json.NewEncoder(w).Encode(Row{Error: "未找到当前配置的 mixed-port 或 port"})
+				return
+			}
+			opt.retries = 0
+			row := probe(r.Context(), fmt.Sprintf("127.0.0.1:%d", port), "Clash 当前分流", opt)
+			json.NewEncoder(w).Encode(row)
+			return
+		}
 		var picked []string
 		if r.URL.Path == "/run" && r.ContentLength != 0 {
 			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&picked) != nil {
