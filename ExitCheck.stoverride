@@ -1,6 +1,6 @@
 name: 节点出口批量检测
-desc: v1.1 · Safari 打开 http://192.0.2.123:8080/ · Stash 5.0+
-version: '1.1'
+desc: v1.2 · 首页 IP 纯净度 · 批量检测 http://192.0.2.123:8080/ · Stash 5.0+
+version: '1.2'
 openUrl: 'http://192.0.2.123:8080/'
 hosts:
   exitcheck.test: 192.0.2.123
@@ -23,7 +23,7 @@ http:
         <style>
         *{box-sizing:border-box}body{margin:auto;max-width:740px;padding:24px 16px 60px;background:#f2f5f8;color:#132d40;font:15px system-ui}small,p{color:#536a7f;font-size:13px;line-height:1.6}h1{font-size:26px;margin:6px 0}header{color:#007664;font:bold 12px system-ui;letter-spacing:2px}button,input,select{font:inherit;border:1px solid #cbd7de;border-radius:10px;background:white;color:inherit;padding:11px}button{font-weight:600}button:disabled{opacity:.45}#go{background:#006b60;color:white;border:none;flex:1}nav{display:flex;gap:8px;margin:12px 0;flex-wrap:wrap}input{width:100px;flex:1;font-size:16px}progress{width:100%;accent-color:#008875}article{background:white;border-radius:14px;padding:15px;margin:9px 0;overflow-wrap:anywhere}strong{float:right;color:#006a5b;margin-left:9px}b{display:block;margin-bottom:6px}aside{font-size:13px;margin:7px 0;color:#3e586d}em{font-style:normal;color:#9e4b19}#info{font-size:14px}section{position:sticky;top:0;background:#f2f5f8;padding:3px 0}
         </style>
-        <header>STASH　/　IPPURE　·　1.1</header><h1>节点出口检测</h1>
+        <header>STASH　/　IPPURE　·　1.2</header><h1>节点出口检测</h1>
         <p>每个节点向 IPPure 查询一次。分数越低，记录的风险越低。结果仅在本页保留，检测时请保持前台。</p>
         <section><nav><button id=go>检测全部</button><button id=stop disabled>停止</button><button id=retry disabled>重试失败</button></nav>
         <div id=info>点击检测全部，读取当前节点并开始检测。</div><progress id=bar value=0 max=1></progress>
@@ -91,7 +91,49 @@ http:
       match: '^http://(exitcheck\.test|192\.0\.2\.123)(:80|:8080)?/(list|test/[a-z0-9]+/[0-9]+)([?].*)?$'
       type: request
       timeout: 14
+tiles:
+  - name: yt-exit-purity-12
+    collapsed: false
+    interval: 300
+    title: 'IP 纯净度'
+    content: '等待检测'
+    icon: 'shield.lefthalf.filled'
+    backgroundColor: '#455A70'
+    url: 'http://192.0.2.123:8080/'
 script-providers:
+  yt-exit-purity-12:
+    payload: |
+      (function () {
+        const url = 'http://192.0.2.123:8080/'
+        const gray = '#455A70'
+        function fail(reason) {
+          $done({title:'IP 纯净度 · 未知', content:reason, icon:'exclamationmark.circle', backgroundColor:gray, url})
+        }
+        $httpClient.get({
+          url:'https://my.ippure.com/v1/info',
+          headers:{'Cache-Control':'no-cache'},
+          timeout:5, 'auto-cookie':false, 'auto-redirect':false
+        }, function (error, response, body) {
+          if (error || !response) return fail('连接失败或超时')
+          const code = Number(response.status || response.statusCode)
+          if (code !== 200) return fail(code === 429 ? '查询限流，稍后重试' : '服务异常 · ' + code)
+          let d
+          try { d = JSON.parse(body) } catch (_) { return fail('响应格式异常') }
+          if (!d || typeof d.ip !== 'string' || !d.ip.trim()) return fail('未获取出口 IP')
+          const s = d.fraudScore
+          const ok = Number.isFinite(s) && s >= 0 && s <= 100
+          const color = !ok ? gray : s <= 20 ? '#006B5B' : s < 50 ? '#915200' : '#A6343E'
+          const kind = d.isResidential === true ? '住宅' : d.isResidential === false ? '机房' : '类型未知'
+          const area = /^[A-Za-z]{2}$/.test(d.countryCode) ? d.countryCode.toUpperCase() : ''
+          const time = new Date()
+          const hm = [time.getHours(),time.getMinutes()].map(n=>String(n).padStart(2,'0')).join(':')
+          $done({
+            title:'IP 纯净度 · ' + (ok ? '风险 ' + s : '未评分'),
+            content:[area,kind,hm].filter(Boolean).join(' · ') + '\n' + d.ip.trim(),
+            backgroundColor:color, icon:ok && s >= 50 ? 'exclamationmark.shield.fill' : 'shield.lefthalf.filled', url
+          })
+        })
+      })()
   yt-exit-check-v11:
     payload: |
       (function(){
